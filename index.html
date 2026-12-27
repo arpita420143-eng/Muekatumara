@@ -213,18 +213,32 @@
 
 
 
+ 
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.2/shaka-player.ui.min.js"></script>
   <script>
     document.getElementById('year').textContent = new Date().getFullYear();
 
+    const PROXY_HOST = 'https://mks-proxy.arpita420143.workers.dev';
     const statusText = document.getElementById('statusText');
     const manualInputBox = document.getElementById('manualInputBox');
     let player = null;
-    let currentConfig = { url: '', key: '', cookie: '', title: '' };
+    let currentConfig = { url: '', key: '', cookie: '', title: 'MKS SPORTS Live Broadcast' };
     let keyFetchError = '';
 
     function isUrl(str) {
       return /^https?:\/\//i.test((str || '').trim());
+    }
+
+    // Jio domain ko automatically aapke MKS Worker Proxy me badalna
+    function toProxyUrl(url) {
+      if (!url) return '';
+      return url.trim().replace(/^https?:\/\/jiotvpllive\.cdn\.jio\.com/i, PROXY_HOST);
+    }
+
+    function getPath(u) {
+      try { return new URL(u).pathname.toLowerCase(); }
+      catch (e) { return (u || '').split('?')[0].toLowerCase(); }
     }
 
     function parseClearKeys(keyStr, streamUrl = '') {
@@ -247,11 +261,10 @@
       return clearKeys;
     }
 
-    // Deep search: Array, Object, ya nested JSON sabse keys nikaal lega
     function extractKeysFromJson(data, streamUrl = '') {
       const matchedKeys = {};
       const allKeys = {};
-      const cleanStream = (streamUrl || '').split('?')[0].toLowerCase();
+      const cleanStream = getPath(streamUrl);
 
       const grabKeys = (obj, target) => {
         if (!obj || typeof obj !== 'object') return;
@@ -284,7 +297,7 @@
           node.forEach(walk);
           return;
         }
-        const itemUrl = (node.url || node.mpd || node.link || node.stream || '').split('?')[0].toLowerCase();
+        const itemUrl = getPath(node.url || node.mpd || node.link || node.stream || '');
         if (itemUrl && cleanStream && (cleanStream.includes(itemUrl) || itemUrl.includes(cleanStream))) {
           grabKeys(node, matchedKeys);
         }
@@ -366,14 +379,15 @@
 
     async function loadStream(url, keyInput = '', cookieInput = '') {
       if (!url || !player) return;
-      currentConfig.url = url;
+      const proxiedUrl = toProxyUrl(url);
+      currentConfig.url = proxiedUrl;
       currentConfig.key = keyInput;
       currentConfig.cookie = cookieInput;
-      statusText.textContent = 'Fetching keys/cookie & connecting...';
+      statusText.textContent = 'MKS SPORTS • Connecting live stream...';
 
       const [clearKeys, cookieStr] = await Promise.all([
-        resolveKeys(keyInput, url),
-        resolveCookie(cookieInput, url)
+        resolveKeys(keyInput, proxiedUrl),
+        resolveCookie(cookieInput, proxiedUrl)
       ]);
 
       const keyCount = Object.keys(clearKeys).length;
@@ -390,21 +404,22 @@
           if (type === shaka.net.NetworkingEngine.RequestType.MANIFEST ||
               type === shaka.net.NetworkingEngine.RequestType.SEGMENT) {
             request.uris = request.uris.map(uri => {
-              if (!uri.includes('hdnea=')) {
-                return uri + (uri.includes('?') ? '&' : '?') + cookieStr;
+              let finalUri = toProxyUrl(uri);
+              if (!finalUri.includes('hdnea=')) {
+                finalUri += (finalUri.includes('?') ? '&' : '?') + cookieStr;
               }
-              return uri;
+              return finalUri;
             });
           }
         });
       }
 
       try {
-        await player.load(url);
-        statusText.textContent = `Playing Live • MKS Sports HD (Keys: ${keyCount})`;
+        await player.load(proxiedUrl);
+        statusText.textContent = `Playing Live • MKS SPORTS HD (Keys: ${keyCount})`;
       } catch (err) {
         console.error(err);
-        statusText.textContent = `Error: ${err.code || 'Unknown'} | Keys: ${keyCount}${keyFetchError ? ' (' + keyFetchError + ')' : ''}`;
+        statusText.textContent = `MKS SPORTS Error: ${err.code || 'Unknown'} | Keys: ${keyCount}${keyFetchError ? ' (' + keyFetchError + ')' : ''}`;
       }
     }
 
@@ -421,7 +436,7 @@
 
     function copyLink() {
       const btn = document.getElementById('shareBtn');
-      const u = document.getElementById('streamInput').value.trim() || currentConfig.url;
+      const u = toProxyUrl(document.getElementById('streamInput').value.trim() || currentConfig.url);
       const k = document.getElementById('keyInput').value.trim() || currentConfig.key;
       const c = document.getElementById('cookieInput').value.trim() || currentConfig.cookie;
 
@@ -436,7 +451,7 @@
 
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(shareUrl).then(() => {
-          btn.textContent = '✓ Secret Link Copied!';
+          btn.textContent = '✓ MKS Secret Link Copied!';
           setTimeout(() => { btn.textContent = '🔗 Share Link'; }, 2200);
         });
       } else {
@@ -446,7 +461,7 @@
         temp.select();
         document.execCommand('copy');
         document.body.removeChild(temp);
-        btn.textContent = '✓ Secret Link Copied!';
+        btn.textContent = '✓ MKS Secret Link Copied!';
         setTimeout(() => { btn.textContent = '🔗 Share Link'; }, 2200);
       }
     }
