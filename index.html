@@ -203,9 +203,10 @@
   </main>
 
   <footer>
-    © <span id="year"></span> <strong>MKS Sports</strong> • All Rights Reserved •
+    © <span id="year"></span> <strong>MKS sports</strong> • All Rights Reserved •
     <a href="https://t.me/MKSsports_3" target="_blank" rel="noopener">t.me/MKSsports_3</a>
   </footer>
+
 
 
 
@@ -216,31 +217,61 @@
     const statusText = document.getElementById('statusText');
     const manualInputBox = document.getElementById('manualInputBox');
     let player = null;
-    let currentConfig = { url: '', key: '', cookie: '' };
+    let currentConfig = { url: '', key: '', cookie: '', title: '' };
 
+    // Multiple KID:KEY parser (comma, space, newline, semicolon, ya JSON sab support karega)
     function parseClearKeys(keyStr) {
       const clearKeys = {};
       if (!keyStr) return clearKeys;
-      keyStr.split(',').forEach(pair => {
-        const [kid, key] = pair.trim().split(':');
-        if (kid && key) clearKeys[kid.trim()] = key.trim();
+      const trimmed = keyStr.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          Object.keys(parsed).forEach(k => { clearKeys[k.trim()] = String(parsed[k]).trim(); });
+          return clearKeys;
+        } catch (e) {}
+      }
+      trimmed.split(/[\s,;|]+/).forEach(pair => {
+        const parts = pair.split(':');
+        if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
+          clearKeys[parts[0].trim()] = parts[1].trim();
+        }
       });
       return clearKeys;
     }
 
+    // Secret link encode / decode
+    function encodeSecret(obj) {
+      const json = JSON.stringify(obj);
+      const b64 = btoa(unescape(encodeURIComponent(json)))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return b64.split('').reverse().join('');
+    }
+
+    function decodeSecret(str) {
+      try {
+        let b64 = str.split('').reverse().join('').replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) b64 += '=';
+        const json = decodeURIComponent(escape(atob(b64)));
+        return JSON.parse(json);
+      } catch (e) {
+        return null;
+      }
+    }
+
     async function loadStream(url, keyStr = '', cookieStr = '') {
       if (!url || !player) return;
-      currentConfig = { url, key: keyStr, cookie: cookieStr };
+      currentConfig.url = url;
+      currentConfig.key = keyStr;
+      currentConfig.cookie = cookieStr;
       statusText.textContent = 'Connecting to MKS Sports stream...';
 
-      // ClearKey DRM setup (MPD ke liye)
       const clearKeys = parseClearKeys(keyStr);
       player.configure({
         drm: Object.keys(clearKeys).length ? { clearKeys } : { clearKeys: {} },
         streaming: { lowLatencyMode: true, bufferingGoal: 20 }
       });
 
-      // Cookie / hdnea request filter
       const netEngine = player.getNetworkingEngine();
       netEngine.clearAllRequestFilters();
       if (cookieStr) {
@@ -262,7 +293,7 @@
         statusText.textContent = 'Playing Live • MKS Sports HD';
       } catch (err) {
         console.error(err);
-        statusText.textContent = 'Error: Stream load nahi hua (Link/Cookie expire ya CORS block).';
+        statusText.textContent = 'Error: Stream load nahi hua (Link/Key/Cookie check karein).';
       }
     }
 
@@ -279,10 +310,34 @@
 
     function copyLink() {
       const btn = document.getElementById('shareBtn');
-      navigator.clipboard.writeText(window.location.href).then(() => {
-        btn.textContent = '✓ Link Copied!';
-        setTimeout(() => { btn.textContent = '🔗 Share Link'; }, 2000);
-      });
+      const u = document.getElementById('streamInput').value.trim() || currentConfig.url;
+      const k = document.getElementById('keyInput').value.trim() || currentConfig.key;
+      const c = document.getElementById('cookieInput').value.trim() || currentConfig.cookie;
+
+      let shareUrl = window.location.origin + window.location.pathname;
+      if (u) {
+        const payload = { u };
+        if (k) payload.k = k;
+        if (c) payload.c = c;
+        if (currentConfig.title) payload.t = currentConfig.title;
+        shareUrl += '?s=' + encodeSecret(payload);
+      }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).then(() => {
+          btn.textContent = '✓ Secret Link Copied!';
+          setTimeout(() => { btn.textContent = '🔗 Share Link'; }, 2200);
+        });
+      } else {
+        const temp = document.createElement('textarea');
+        temp.value = shareUrl;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+        btn.textContent = '✓ Secret Link Copied!';
+        setTimeout(() => { btn.textContent = '🔗 Share Link'; }, 2200);
+      }
     }
 
     document.addEventListener('shaka-ui-loaded', () => {
@@ -291,12 +346,30 @@
       player = ui.getControls().getPlayer();
 
       const params = new URLSearchParams(window.location.search);
+      const secretParam = params.get('s');
+
+      if (secretParam) {
+        const data = decodeSecret(secretParam);
+        if (data && data.u) {
+          manualInputBox.style.display = 'none';
+          if (data.t) {
+            currentConfig.title = data.t;
+            document.getElementById('streamTitle').textContent = data.t;
+          }
+          loadStream(data.u, data.k || '', data.c || '');
+          return;
+        }
+      }
+
       const urlParam = params.get('url');
       const keyParam = params.get('key') || params.get('drm') || '';
       const cookieParam = params.get('cookie') || params.get('hdnea') || '';
       const titleParam = params.get('title');
 
-      if (titleParam) document.getElementById('streamTitle').textContent = titleParam;
+      if (titleParam) {
+        currentConfig.title = titleParam;
+        document.getElementById('streamTitle').textContent = titleParam;
+      }
 
       if (urlParam) {
         manualInputBox.style.display = 'none';
