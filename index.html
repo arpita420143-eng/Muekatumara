@@ -210,6 +210,9 @@
 
 
 
+
+
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.2/shaka-player.ui.min.js"></script>
   <script>
     document.getElementById('year').textContent = new Date().getFullYear();
@@ -219,11 +222,15 @@
     let player = null;
     let currentConfig = { url: '', key: '', cookie: '', title: '' };
 
-    // Multiple KID:KEY parser (comma, space, newline, semicolon, ya JSON sab support karega)
+    function isUrl(str) {
+      return /^https?:\/\//i.test((str || '').trim());
+    }
+
+    // Multiple KID:KEY parser (manual text ya JSON string dono ke liye)
     function parseClearKeys(keyStr) {
       const clearKeys = {};
       if (!keyStr) return clearKeys;
-      const trimmed = keyStr.trim();
+      const trimmed = String(keyStr).trim();
       if (trimmed.startsWith('{')) {
         try {
           const parsed = JSON.parse(trimmed);
@@ -240,6 +247,95 @@
       return clearKeys;
     }
 
+    // JSON object/array se automatically KID:KEY nikaalna
+    function extractKeysFromJson(data, streamUrl) {
+      const clearKeys = {};
+      if (!data) return clearKeys;
+
+      const grabFromObj = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        if (obj.clearKeys && typeof obj.clearKeys === 'object') Object.assign(clearKeys, obj.clearKeys);
+        if (obj.keys && typeof obj.keys === 'object' && !Array.isArray(obj.keys)) Object.assign(clearKeys, obj.keys);
+        if (obj.drm && obj.drm.clearKeys) Object.assign(clearKeys, obj.drm.clearKeys);
+        if (obj.kid && obj.key) clearKeys[String(obj.kid).trim()] = String(obj.key).trim();
+        if (obj.keyId && obj.key) clearKeys[String(obj.keyId).trim()] = String(obj.key).trim();
+        if (typeof obj.clearkey === 'string') Object.assign(clearKeys, parseClearKeys(obj.clearkey));
+        if (typeof obj.drm === 'string') Object.assign(clearKeys, parseClearKeys(obj.drm));
+
+        // Direct { "kid": "key" } hex pairs
+        Object.entries(obj).forEach(([k, v]) => {
+          if (/^[0-9a-f]{32}$/i.test(k) && typeof v === 'string' && /^[0-9a-f]{32}$/i.test(v)) {
+            clearKeys[k] = v;
+          }
+        });
+      };
+
+      if (Array.isArray(data)) {
+        // Pehle streamUrl se match hone wala channel dhoondhega
+        const match = data.find(item => {
+          const itemUrl = item.url || item.mpd || item.link || item.stream || '';
+          return itemUrl && streamUrl && (streamUrl.includes(itemUrl) || itemUrl.includes(streamUrl.split('?')[0]));
+        });
+        if (match) grabFromObj(match);
+        else data.forEach(grabFromObj);
+      } else {
+        grabFromObj(data);
+      }
+      return clearKeys;
+    }
+
+    // JSON ya text se automatically Cookie / hdnea nikaalna
+    function extractCookieFromJson(data, rawText) {
+      if (typeof data === 'string') return data.trim();
+      if (data && typeof data === 'object') {
+        const keys = ['cookie', 'Cookie', 'cookies', 'hdnea', '__hdnea__', 'token', 'data', 'result'];
+        for (const k of keys) {
+          if (typeof data[k] === 'string' && data[k].trim()) return data[k].trim();
+        }
+        // Agar nested object me ho toh deep search
+        const str = JSON.stringify(data);
+        const match = str.match(/(__hdnea__=[^"'\s]+|hdnea=[^"'\s]+)/i);
+        if (match) return match[1];
+      }
+      return (rawText || '').trim();
+    }
+
+    async function resolveKeys(keyInput, streamUrl) {
+      if (!keyInput) return {};
+      if (!isUrl(keyInput)) return parseClearKeys(keyInput);
+      try {
+        const res = await fetch(keyInput.trim());
+        const text = await res.text();
+        try {
+          const json = JSON.parse(text);
+          return extractKeysFromJson(json, streamUrl);
+        } catch (e) {
+          return parseClearKeys(text);
+        }
+      } catch (err) {
+        console.error('Key JSON fetch error:', err);
+        return {};
+      }
+    }
+
+    async function resolveCookie(cookieInput) {
+      if (!cookieInput) return '';
+      if (!isUrl(cookieInput)) return cookieInput.trim();
+      try {
+        const res = await fetch(cookieInput.trim());
+        const text = await res.text();
+        try {
+          const json = JSON.parse(text);
+          return extractCookieFromJson(json, text).replace(/^[?&]+/, '');
+        } catch (e) {
+          return text.trim().replace(/^[?&]+/, '');
+        }
+      } catch (err) {
+        console.error('Cookie JSON fetch error:', err);
+        return '';
+      }
+    }
+
     // Secret link encode / decode
     function encodeSecret(obj) {
       const json = JSON.stringify(obj);
@@ -252,21 +348,24 @@
       try {
         let b64 = str.split('').reverse().join('').replace(/-/g, '+').replace(/_/g, '/');
         while (b64.length % 4) b64 += '=';
-        const json = decodeURIComponent(escape(atob(b64)));
-        return JSON.parse(json);
+        return JSON.parse(decodeURIComponent(escape(atob(b64))));
       } catch (e) {
         return null;
       }
     }
 
-    async function loadStream(url, keyStr = '', cookieStr = '') {
+    async function loadStream(url, keyInput = '', cookieInput = '') {
       if (!url || !player) return;
       currentConfig.url = url;
-      currentConfig.key = keyStr;
-      currentConfig.cookie = cookieStr;
-      statusText.textContent = 'Connecting to MKS Sports stream...';
+      currentConfig.key = keyInput;
+      currentConfig.cookie = cookieInput;
+      statusText.textContent = 'Fetching keys/cookie & connecting...';
 
-      const clearKeys = parseClearKeys(keyStr);
+      const [clearKeys, cookieStr] = await Promise.all([
+        resolveKeys(keyInput, url),
+        resolveCookie(cookieInput)
+      ]);
+
       player.configure({
         drm: Object.keys(clearKeys).length ? { clearKeys } : { clearKeys: {} },
         streaming: { lowLatencyMode: true, bufferingGoal: 20 }
@@ -293,7 +392,7 @@
         statusText.textContent = 'Playing Live • MKS Sports HD';
       } catch (err) {
         console.error(err);
-        statusText.textContent = 'Error: Stream load nahi hua (Link/Key/Cookie check karein).';
+        statusText.textContent = 'Error: Stream load nahi hua (JSON CORS, Link ya Cookie check karein).';
       }
     }
 
