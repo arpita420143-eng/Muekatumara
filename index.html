@@ -212,6 +212,7 @@
 
 
 
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.2/shaka-player.ui.min.js"></script>
   <script>
     document.getElementById('year').textContent = new Date().getFullYear();
@@ -220,6 +221,7 @@
     const manualInputBox = document.getElementById('manualInputBox');
     let player = null;
     let currentConfig = { url: '', key: '', cookie: '', title: '' };
+    let keyFetchError = '';
 
     function isUrl(str) {
       return /^https?:\/\//i.test((str || '').trim());
@@ -232,8 +234,7 @@
 
       if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         try {
-          const parsed = JSON.parse(trimmed);
-          return extractKeysFromJson(parsed, streamUrl);
+          return extractKeysFromJson(JSON.parse(trimmed), streamUrl);
         } catch (e) {}
       }
 
@@ -246,52 +247,55 @@
       return clearKeys;
     }
 
+    // Deep search: Array, Object, ya nested JSON sabse keys nikaal lega
     function extractKeysFromJson(data, streamUrl = '') {
-      const clearKeys = {};
-      if (!data) return clearKeys;
+      const matchedKeys = {};
+      const allKeys = {};
+      const cleanStream = (streamUrl || '').split('?')[0].toLowerCase();
 
-      const grabFromObj = (obj) => {
+      const grabKeys = (obj, target) => {
         if (!obj || typeof obj !== 'object') return;
         if (Array.isArray(obj.keys)) {
-          obj.keys.forEach(item => {
-            if (item && typeof item === 'object') {
-              const id = item.keyId || item.kid || item.kId;
-              const val = item.key || item.k;
-              if (id && val) clearKeys[String(id).trim()] = String(val).trim();
+          obj.keys.forEach(k => {
+            if (k && typeof k === 'object') {
+              const id = k.keyId || k.kid || k.kId;
+              const val = k.key || k.k;
+              if (id && val) target[String(id).trim()] = String(val).trim();
             }
           });
         } else if (obj.keys && typeof obj.keys === 'object') {
-          Object.assign(clearKeys, obj.keys);
+          Object.assign(target, obj.keys);
         }
-
-        if (obj.clearKeys && typeof obj.clearKeys === 'object') Object.assign(clearKeys, obj.clearKeys);
-        if (obj.drm && obj.drm.clearKeys) Object.assign(clearKeys, obj.drm.clearKeys);
-        if (obj.kid && obj.key) clearKeys[String(obj.kid).trim()] = String(obj.key).trim();
-        if (obj.keyId && obj.key) clearKeys[String(obj.keyId).trim()] = String(obj.key).trim();
-        if (typeof obj.clearkey === 'string') Object.assign(clearKeys, parseClearKeys(obj.clearkey));
-        if (typeof obj.drm === 'string') Object.assign(clearKeys, parseClearKeys(obj.drm));
-
+        if (obj.clearKeys && typeof obj.clearKeys === 'object') Object.assign(target, obj.clearKeys);
+        if (obj.drm && obj.drm.clearKeys) Object.assign(target, obj.drm.clearKeys);
+        if (obj.kid && obj.key) target[String(obj.kid).trim()] = String(obj.key).trim();
+        if (obj.keyId && obj.key) target[String(obj.keyId).trim()] = String(obj.key).trim();
+        if (typeof obj.clearkey === 'string') Object.assign(target, parseClearKeys(obj.clearkey));
         Object.entries(obj).forEach(([k, v]) => {
           if (/^[0-9a-f]{32}$/i.test(k) && typeof v === 'string' && /^[0-9a-f]{32}$/i.test(v)) {
-            clearKeys[k] = v;
+            target[k] = v;
           }
         });
       };
 
-      const list = Array.isArray(data) ? data : (Array.isArray(data.channels) ? data.channels : (Array.isArray(data.data) ? data.data : null));
-
-      if (list) {
-        const cleanStream = (streamUrl || '').split('?')[0].toLowerCase();
-        const match = list.find(item => {
-          const itemUrl = (item.url || item.mpd || item.link || item.stream || '').split('?')[0].toLowerCase();
-          return itemUrl && cleanStream && (cleanStream.includes(itemUrl) || itemUrl.includes(cleanStream));
+      const walk = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+          node.forEach(walk);
+          return;
+        }
+        const itemUrl = (node.url || node.mpd || node.link || node.stream || '').split('?')[0].toLowerCase();
+        if (itemUrl && cleanStream && (cleanStream.includes(itemUrl) || itemUrl.includes(cleanStream))) {
+          grabKeys(node, matchedKeys);
+        }
+        grabKeys(node, allKeys);
+        Object.values(node).forEach(val => {
+          if (val && typeof val === 'object') walk(val);
         });
-        if (match) grabFromObj(match);
-        else list.forEach(grabFromObj);
-      } else {
-        grabFromObj(data);
-      }
-      return clearKeys;
+      };
+
+      walk(data);
+      return Object.keys(matchedKeys).length ? matchedKeys : allKeys;
     }
 
     function extractCookieFromJson(data, rawText) {
@@ -301,27 +305,30 @@
         for (const k of keys) {
           if (typeof data[k] === 'string' && data[k].trim()) return data[k].trim();
         }
-        const str = JSON.stringify(data);
-        const match = str.match(/(__hdnea__=[^"'\s]+|hdnea=[^"'\s]+)/i);
+        const match = JSON.stringify(data).match(/(__hdnea__=[^"'\s]+|hdnea=[^"'\s]+)/i);
         if (match) return match[1];
       }
       return (rawText || '').trim();
     }
 
     async function resolveKeys(keyInput, streamUrl) {
+      keyFetchError = '';
       if (!keyInput) return {};
       if (!isUrl(keyInput)) return parseClearKeys(keyInput, streamUrl);
       try {
         const res = await fetch(keyInput.trim());
+        if (!res.ok) {
+          keyFetchError = `JSON HTTP ${res.status}`;
+          return {};
+        }
         const text = await res.text();
         try {
-          const json = JSON.parse(text);
-          return extractKeysFromJson(json, streamUrl);
+          return extractKeysFromJson(JSON.parse(text), streamUrl);
         } catch (e) {
           return parseClearKeys(text, streamUrl);
         }
       } catch (err) {
-        console.error('Key JSON fetch error:', err);
+        keyFetchError = 'JSON CORS Blocked';
         return {};
       }
     }
@@ -333,23 +340,18 @@
           const res = await fetch(cookieInput.trim());
           const text = await res.text();
           try {
-            const json = JSON.parse(text);
-            return extractCookieFromJson(json, text).replace(/^[?&]+/, '');
+            return extractCookieFromJson(JSON.parse(text), text).replace(/^[?&]+/, '');
           } catch (e) {
             return text.trim().replace(/^[?&]+/, '');
           }
-        } catch (err) {
-          console.error('Cookie JSON fetch error:', err);
-        }
+        } catch (err) {}
       }
-      // Agar Box 3 khali hai, toh Stream URL se __hdnea__ ya hdnea khud nikaal lega
       const match = (streamUrl || '').match(/(__hdnea__=[^&]+|hdnea=[^&]+)/i);
       return match ? match[1] : '';
     }
 
     function encodeSecret(obj) {
-      const json = JSON.stringify(obj);
-      const b64 = btoa(unescape(encodeURIComponent(json)))
+      const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(obj))))
         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       return b64.split('').reverse().join('');
     }
@@ -359,9 +361,7 @@
         let b64 = str.split('').reverse().join('').replace(/-/g, '+').replace(/_/g, '/');
         while (b64.length % 4) b64 += '=';
         return JSON.parse(decodeURIComponent(escape(atob(b64))));
-      } catch (e) {
-        return null;
-      }
+      } catch (e) { return null; }
     }
 
     async function loadStream(url, keyInput = '', cookieInput = '') {
@@ -404,7 +404,7 @@
         statusText.textContent = `Playing Live • MKS Sports HD (Keys: ${keyCount})`;
       } catch (err) {
         console.error(err);
-        statusText.textContent = `Error Code: ${err.code || 'Unknown'} | Keys loaded: ${keyCount}`;
+        statusText.textContent = `Error: ${err.code || 'Unknown'} | Keys: ${keyCount}${keyFetchError ? ' (' + keyFetchError + ')' : ''}`;
       }
     }
 
