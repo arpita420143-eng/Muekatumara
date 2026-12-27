@@ -215,25 +215,61 @@
 
  
 
+ 
+
+  <style>
+    /* Buffering spinner completely hide */
+    .shaka-spinner-container, .shaka-spinner {
+      display: none !important;
+      opacity: 0 !important;
+      visibility: hidden !important;
+    }
+    video.mks-fit { object-fit: contain !important; }
+    video.mks-zoom { object-fit: cover !important; }
+    video.mks-stretch { object-fit: fill !important; }
+  </style>
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.2/shaka-player.ui.min.js"></script>
   <script>
     document.getElementById('year').textContent = new Date().getFullYear();
 
-    const PROXY_HOST = 'https://mks-proxy.arpita420143.workers.dev';
     const statusText = document.getElementById('statusText');
     const manualInputBox = document.getElementById('manualInputBox');
     let player = null;
     let currentConfig = { url: '', key: '', cookie: '', title: 'MKS SPORTS Live Broadcast' };
     let keyFetchError = '';
 
-    function isUrl(str) {
-      return /^https?:\/\//i.test((str || '').trim());
+    // Fit / Zoom / Stretch Modes
+    const fitModes = [
+      { cls: 'mks-fit', label: '⛶ Fit' },
+      { cls: 'mks-zoom', label: '⛶ Zoom' },
+      { cls: 'mks-stretch', label: '⛶ Stretch' }
+    ];
+    let currentFitIdx = 0;
+
+    function initFitButton() {
+      const shareBtn = document.getElementById('shareBtn');
+      if (!shareBtn || document.getElementById('fitBtn')) return;
+      const btn = document.createElement('button');
+      btn.id = 'fitBtn';
+      btn.type = 'button';
+      btn.className = shareBtn.className;
+      btn.textContent = fitModes[0].label;
+      btn.onclick = toggleVideoFit;
+      shareBtn.parentElement.appendChild(btn);
     }
 
-    // Jio domain ko automatically aapke MKS Worker Proxy me badalna
-    function toProxyUrl(url) {
-      if (!url) return '';
-      return url.trim().replace(/^https?:\/\/jiotvpllive\.cdn\.jio\.com/i, PROXY_HOST);
+    function toggleVideoFit() {
+      const video = document.getElementById('video');
+      const btn = document.getElementById('fitBtn');
+      currentFitIdx = (currentFitIdx + 1) % fitModes.length;
+      video.classList.remove('mks-fit', 'mks-zoom', 'mks-stretch');
+      video.classList.add(fitModes[currentFitIdx].cls);
+      if (btn) btn.textContent = fitModes[currentFitIdx].label;
+    }
+
+    function isUrl(str) {
+      return /^https?:\/\//i.test((str || '').trim());
     }
 
     function getPath(u) {
@@ -379,22 +415,48 @@
 
     async function loadStream(url, keyInput = '', cookieInput = '') {
       if (!url || !player) return;
-      const proxiedUrl = toProxyUrl(url);
-      currentConfig.url = proxiedUrl;
+      const cleanUrl = url.trim();
+      currentConfig.url = cleanUrl;
       currentConfig.key = keyInput;
       currentConfig.cookie = cookieInput;
       statusText.textContent = 'MKS SPORTS • Connecting live stream...';
 
       const [clearKeys, cookieStr] = await Promise.all([
-        resolveKeys(keyInput, proxiedUrl),
-        resolveCookie(cookieInput, proxiedUrl)
+        resolveKeys(keyInput, cleanUrl),
+        resolveCookie(cookieInput, cleanUrl)
       ]);
 
       const keyCount = Object.keys(clearKeys).length;
 
+      // Ultra-Smooth Anti-Buffer Config (8 sec live delay + 30 sec buffer)
       player.configure({
         drm: keyCount ? { clearKeys } : { clearKeys: {} },
-        streaming: { lowLatencyMode: true, bufferingGoal: 20 }
+        manifest: {
+          defaultPresentationDelay: 8,
+          dash: { ignoreMinBufferTime: true }
+        },
+        streaming: {
+          lowLatencyMode: false,
+          bufferingGoal: 30,
+          rebufferingGoal: 2,
+          bufferBehind: 20,
+          ignoreTextStreamFailures: true,
+          stallEnabled: true,
+          stallThreshold: 1,
+          stallSkip: 0.1,
+          retryParameters: {
+            maxAttempts: 5,
+            baseDelay: 500,
+            backoffFactor: 1.5,
+            fuzzFactor: 0.3,
+            timeout: 15000
+          }
+        },
+        abr: {
+          enabled: true,
+          defaultBandwidthEstimate: 1500000,
+          switchInterval: 4
+        }
       });
 
       const netEngine = player.getNetworkingEngine();
@@ -404,18 +466,17 @@
           if (type === shaka.net.NetworkingEngine.RequestType.MANIFEST ||
               type === shaka.net.NetworkingEngine.RequestType.SEGMENT) {
             request.uris = request.uris.map(uri => {
-              let finalUri = toProxyUrl(uri);
-              if (!finalUri.includes('hdnea=')) {
-                finalUri += (finalUri.includes('?') ? '&' : '?') + cookieStr;
+              if (!uri.includes('hdnea=')) {
+                return uri + (uri.includes('?') ? '&' : '?') + cookieStr;
               }
-              return finalUri;
+              return uri;
             });
           }
         });
       }
 
       try {
-        await player.load(proxiedUrl);
+        await player.load(cleanUrl);
         statusText.textContent = `Playing Live • MKS SPORTS HD (Keys: ${keyCount})`;
       } catch (err) {
         console.error(err);
@@ -436,7 +497,7 @@
 
     function copyLink() {
       const btn = document.getElementById('shareBtn');
-      const u = toProxyUrl(document.getElementById('streamInput').value.trim() || currentConfig.url);
+      const u = (document.getElementById('streamInput').value.trim() || currentConfig.url);
       const k = document.getElementById('keyInput').value.trim() || currentConfig.key;
       const c = document.getElementById('cookieInput').value.trim() || currentConfig.cookie;
 
@@ -467,7 +528,9 @@
     }
 
     document.addEventListener('shaka-ui-loaded', () => {
+      initFitButton();
       const video = document.getElementById('video');
+      video.classList.add('mks-fit');
       const ui = video['ui'];
       player = ui.getControls().getPlayer();
 
